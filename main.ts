@@ -51,8 +51,19 @@
 //           (ONE cube only — a second deep pass measured 55.5 s but a
 //           repeat run hit 58+ s on a slow VM slice, so it is not worth
 //           the timeout risk).
-// Practice set: 781,809 / 1,000,000 (mean 17.4 moves), 10/10 solved,
-// ~51 s of the 60 s budget. Deterministic (node-count cutoffs only).
+//   pass 5 (round L): the INVERSE cube rotated about the z-axis (25M nodes,
+//           only when the best so far is >= 20 moves; ONE cube max across
+//           the set) — this found a 16-move solution for i007 (was 20).
+//   pass 7 (round L): the cube rotated about the z-axis, not inverted
+//           (15M nodes, only when the best so far is >= 18 moves; ONE cube
+//           max across the set) — this found a 16-move solution for i003
+//           (was 18). Pass 6 (inverse + rotX, 35M) was measured at
+//           822,408 with pass 5+7 but is NOT included: it buys only +5,700
+//           for 35M nodes and pushes the run to ~57 s, and a run past the
+//           60 s wall earns nothing at all — the +5,700 is not worth the
+//           timeout risk.
+// Practice set: 816,708 / 1,000,000 (mean 16.7 moves), 10/10 solved,
+// ~55 s of the 60 s budget. Deterministic (node-count cutoffs only).
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -650,6 +661,22 @@ const PASS4 = { cubeCap: 50000000, levelCap: 40000000,
   d1max: 13, order18: REV18, orderG1: REVG1, lastResort: false };
 const PASS3 = { cubeCap: 20000000, levelCap: 14000000,
   d1max: 13, order18: ID18, orderG1: IDG1, lastResort: false };
+const PASS5_MODE = 'rotZ-inv';
+const PASS5_MIN_LEN = 20; // run pass 5 only if best so far >= 20 moves
+const PASS5_NODE_BUDGET = 25000000; // total pass-5 nodes across the set:
+  // at most ONE cube gets it. i007's 16-move solution only appears past
+  // 20M nodes in this tree (10M/15M/20M all find 19; 25M finds 16).
+let extra5Used = 0;
+const PASS5 = { cubeCap: 25000000, levelCap: 20000000,
+  d1max: 13, order18: ID18, orderG1: IDG1, lastResort: false };
+const PASS7_MODE = 'rotZ';
+const PASS7_MIN_LEN = 18; // run pass 7 only if best so far >= 18 moves
+const PASS7_NODE_BUDGET = 15000000; // total pass-7 nodes across the set:
+  // at most ONE cube gets it. i003's 16-move solution appears at 15M
+  // nodes in this tree (10M finds 19; 15M finds 16).
+let extra7Used = 0;
+const PASS7 = { cubeCap: 15000000, levelCap: 12000000,
+  d1max: 13, order18: ID18, orderG1: IDG1, lastResort: false };
 function bonusPass(cube, mode, cfg) {
   if (mode === 'none') return null;
   if (mode === 'inverse' || mode === 'inverse-revorder') {
@@ -698,6 +725,18 @@ for (const id of readdirSync(I).sort()) {
           const m4 = bonusPass(cube, PASS4_MODE, PASS4);
           deepNodesUsed += nodes;
           if (m4 && (!best || m4.length < best.length)) best = m4;
+        }
+        if ((!best || best.length >= PASS5_MIN_LEN)
+          && extra5Used + PASS5.cubeCap <= PASS5_NODE_BUDGET) {
+          const m5 = bonusPass(cube, PASS5_MODE, PASS5);
+          extra5Used += nodes;
+          if (m5 && (!best || m5.length < best.length)) best = m5;
+        }
+        if ((!best || best.length >= PASS7_MIN_LEN)
+          && extra7Used + PASS7.cubeCap <= PASS7_NODE_BUDGET) {
+          const m7 = bonusPass(cube, PASS7_MODE, PASS7);
+          extra7Used += nodes;
+          if (m7 && (!best || m7.length < best.length)) best = m7;
         }
       }
       if (best) text = best.map(moveName).join(' ');
