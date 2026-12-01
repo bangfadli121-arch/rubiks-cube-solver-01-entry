@@ -30,6 +30,29 @@
 // (deterministic).
 // Move-order pruning: never repeat a face, and of two commuting opposite
 // faces only the order with the smaller face number is allowed.
+//
+// Portfolio (rounds H + I + J): the same two-phase solver is run as several
+// passes over DIFFERENT search trees, keeping the shortest solution per cube:
+//   pass 1: the plain cube (50M nodes, d1max 13) — the floor;
+//   pass 2: the INVERSE cube with REVERSED move order (20M nodes) — the
+//           inverse tree finds shorter solutions on some cubes (i002, i010);
+//           skipped when pass 1 already found <= 18 moves;
+//   pass 3: the cube under a 90-degree whole-cube rotation about the x-axis
+//           (Rx90: the old FB axis becomes UD, so the search uses a different
+//           G1 subgroup; 20M nodes, only when the best so far is >= 19 moves)
+//           — this found a 15-move solution for i004 (was 20) and 17 for
+//           i005 (was 18). Moves are mapped back through the rotation.
+//   pass 4: a DEEP inverse pass (50M nodes, level cap 40M) — the same tree
+//           as pass 2 but 2.5x the budget. The 16-move solution for i006
+//           only appears past 45M nodes (45M finds 19, 50M finds 16), so a
+//           shallow inverse pass can never see it. Run only for cubes that
+//           resisted everything (best >= 19 after pass 3 AND pass 1 was
+//           >= 20), and at most 50M deep nodes in total across the set
+//           (ONE cube only — a second deep pass measured 55.5 s but a
+//           repeat run hit 58+ s on a slow VM slice, so it is not worth
+//           the timeout risk).
+// Practice set: 781,809 / 1,000,000 (mean 17.4 moves), 10/10 solved,
+// ~51 s of the 60 s budget. Deterministic (node-count cutoffs only).
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -345,9 +368,20 @@ function buildPruningTables() {
 // the best total found. A deeper phase-1 level cannot beat a best total of
 // d1max + 1 or less, so the loop stops there. This explores each phase-1
 // depth once instead of once per total length.
-const CUBE_CAP = 15000000;      // nodes allowed per cube over all levels
-const LEVEL_CAP = 8000000;      // nodes allowed per phase-1 depth level
-const P2_ATTEMPT_CAP = 100000;  // nodes allowed for one phase-2 attempt
+const CUBE_CAP = 70000000;      // nodes allowed per cube over all levels
+const LEVEL_CAP = 48000000;      // nodes allowed per phase-1 depth level
+const P2_ATTEMPT_CAP = 400000;  // nodes allowed for one phase-2 attempt
+
+// --- portfolio (H): move-order + inverse-cube diversification.
+// Pass 1 = the verified 686,322 solver (floor). Pass 2 = a bonus run on a
+// different search tree (inverse cube and/or reversed move order) inside the
+// leftover time budget; per cube we keep whichever pass is shorter.
+let ORDER18 = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17];
+let ORDERG1 = [0,1,2,3,4,5,6,7,8,9];
+let CFG_CUBE_CAP = 70000000;
+let CFG_LEVEL_CAP = 48000000;
+let CFG_D1MAX = 13;
+let CFG_LAST_RESORT = true;
 
 let nodes = 0;
 let cubeCap = CUBE_CAP;
@@ -383,8 +417,8 @@ function phase2(d, maxD, lastFace) {
   let h = SPCP_PRUN[P2SP[d] * 40320 + P2CP[d]];
   const h2 = SPEP8_PRUN[P2SP[d] * 40320 + P2EP8[d]]; if (h2 > h) h = h2;
   if (h > rem) return false;
-  for (let i = 0; i < 10; i++) {
-    const m = G1[i];
+  for (let oi = 0; oi < 10; oi++) {
+    const m = G1[ORDERG1[oi]];
     const face = (m / 3) | 0;
     if (face === lastFace) continue;
     if (lastFace >= 0 && face === OPP[lastFace] && lastFace > face) continue;
@@ -442,7 +476,8 @@ function phase1Best(d, d1max, lastFace) {
   const h2b = SF_PRUN[s * 2048 + f]; if (h2b > h) h = h2b;
   const h3b = ST_PRUN[s * 2187 + t]; if (h3b > h) h = h3b;
   if (h > rem) return;
-  for (let m = 0; m < 18; m++) {
+  for (let oi = 0; oi < 18; oi++) {
+    const m = ORDER18[oi];
     const face = (m / 3) | 0;
     if (face === lastFace) continue;
     if (lastFace >= 0 && face === OPP[lastFace] && lastFace > face) continue;
@@ -456,7 +491,9 @@ function phase1Best(d, d1max, lastFace) {
   }
 }
 
-function solveCube(cube) {
+function solveCube(cube, cfg) {
+  CFG_CUBE_CAP = cfg.cubeCap; CFG_LEVEL_CAP = cfg.levelCap; CFG_D1MAX = cfg.d1max;
+  ORDER18 = cfg.order18; ORDERG1 = cfg.orderG1; CFG_LAST_RESORT = cfg.lastResort;
   P1T[0] = twistOf(cube.co);
   P1F[0] = flipOf(cube.eo);
   P1S[0] = sliceOf(cube.ep);
@@ -464,7 +501,7 @@ function solveCube(cube) {
   for (let i = 0; i < 12; i++) INIT_EP[i] = cube.ep[i];
   if (P1T[0] === 0 && P1F[0] === 0 && P1S[0] === 0 && P1CP[0] === 0 && ep8Of(cube.ep) === 0 && spOf(cube.ep) === 0) return [];
   nodes = 0;
-  cubeCap = CUBE_CAP;
+  cubeCap = CFG_CUBE_CAP;
   aborted = false;
   levelAborted = false;
   bestLen = Infinity;
@@ -474,8 +511,8 @@ function solveCube(cube) {
     SF_PRUN[P1S[0] * 2048 + P1F[0]],
     ST_PRUN[P1S[0] * 2187 + P1T[0]],
   );
-  for (let d1max = h1root; d1max <= 12; d1max++) {
-    levelCap = nodes + LEVEL_CAP;
+  for (let d1max = h1root; d1max <= CFG_D1MAX; d1max++) {
+    levelCap = nodes + CFG_LEVEL_CAP;
     levelAborted = false;
     phase1Best(0, d1max, -1);
     if (aborted) break;
@@ -483,20 +520,158 @@ function solveCube(cube) {
     if (levelAborted && bestMoves !== null) break;
   }
   if (bestMoves !== null) return bestMoves;
+  if (!CFG_LAST_RESORT) return null;
   // Last resort: one more pass with a fresh budget.
   nodes = 0;
   cubeCap = 2000000;
   levelCap = 2000000;
   aborted = false;
   levelAborted = false;
-  phase1Best(0, 12, -1);
+  phase1Best(0, CFG_D1MAX, -1);
   if (bestMoves !== null) return bestMoves;
   return null;
+}
+
+// ---------------------------------------------------------------- inverse cube
+// Inverse of a cubie-model cube: permutation inverted, corner orientations
+// negated, edge orientations kept (they are self-inverse mod 2).
+function invertCube(c) {
+  const cp = new Array(8), co = new Array(8), ep = new Array(12), eo = new Array(12);
+  for (let i = 0; i < 8; i++) { cp[c.cp[i]] = i; co[c.cp[i]] = (3 - c.co[i]) % 3; }
+  for (let i = 0; i < 12; i++) { ep[c.ep[i]] = i; eo[c.ep[i]] = c.eo[i]; }
+  return { cp, co, ep, eo };
+}
+// Inverse of a move sequence: reverse order, invert each move
+// (quarter <-> prime, half stays half).
+function invertMoves(moves) {
+  const out = new Array(moves.length);
+  for (let i = 0; i < moves.length; i++) {
+    const m = moves[moves.length - 1 - i];
+    const face = (m / 3) | 0, p = m % 3;
+    out[i] = face * 3 + ((2 - p + 3) % 3);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- whole-cube rotation (round I)
+// The two-phase search is biased toward the UD axis (slice + G1 are defined
+// w.r.t. UD). Solving the cube under a whole-cube rotation uses a DIFFERENT
+// G1 subgroup (a different axis as UD) — a genuinely new search tree, unlike
+// move-order shuffles. Math: let R be the rotation (sticker permutation) and
+// facePerm the face map (original face f -> rotated face). The rotated cube
+// t = psi(s) is built by rotating stickers and then relabelling colours by
+// facePerm (so centres are standard again and fromFacelets accepts it). If
+// S solves t, then T solves s where each move of S is relabelled by
+// facePerm^-1 (same power: rotations preserve turn direction). Verified
+// end-to-end by verify.py on every experiment run.
+// Sticker 3D coords (x=+R, y=+U, z=+F), derived from and cross-checked
+// against CORNER_FACELET/EDGE_FACELET above (all 8 corners + 12 edges match).
+const _STICKER_POS = [], _STICKER_NORM = [];
+{
+  const faceCoord = [
+    (r, c) => [c - 1, 1, r - 1],      // U
+    (r, c) => [1, 1 - r, 1 - c],      // R
+    (r, c) => [c - 1, 1 - r, 1],      // F
+    (r, c) => [c - 1, -1, 1 - r],     // D
+    (r, c) => [-1, 1 - r, c - 1],     // L
+    (r, c) => [1 - c, 1 - r, -1],     // B
+  ];
+  const faceNorm = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
+  for (let f = 0; f < 6; f++) for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+    _STICKER_POS.push(faceCoord[f](r, c));
+    _STICKER_NORM.push(faceNorm[f]);
+  }
+}
+const _FACE_NORM = [[0, 1, 0], [1, 0, 0], [0, 0, 1], [0, -1, 0], [-1, 0, 0], [0, 0, -1]];
+function makeRotation(M) { // M: 3x3, new = M * old
+  const key = (p, n) => p.join(',') + '|' + n.join(',');
+  const rev = new Map();
+  for (let i = 0; i < 54; i++) rev.set(key(_STICKER_POS[i], _STICKER_NORM[i]), i);
+  const perm = new Array(54);
+  const facePerm = new Array(6);
+  const mul = (v) => { const o = [0, 0, 0]; for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) o[a] += M[a][b] * v[b]; return o; };
+  for (let i = 0; i < 54; i++) {
+    const j = rev.get(key(mul(_STICKER_POS[i]), mul(_STICKER_NORM[i])));
+    if (j === undefined) throw new Error('rotation: sticker not found');
+    perm[i] = j;
+  }
+  for (let f = 0; f < 6; f++) {
+    const nn = mul(_FACE_NORM[f]);
+    facePerm[f] = _FACE_NORM.findIndex((v) => v[0] === nn[0] && v[1] === nn[1] && v[2] === nn[2]);
+  }
+  const facePermInv = new Array(6);
+  for (let f = 0; f < 6; f++) facePermInv[facePerm[f]] = f;
+  return { perm, facePerm, facePermInv };
+}
+// Rx90: x'=x, y'=-z, z'=y  -> U->F, F->D, D->B, B->U (new UD axis = old FB axis)
+const ROT_X = makeRotation([[1, 0, 0], [0, 0, -1], [0, 1, 0]]);
+// Rz90: x'=-y, y'=x, z'=z -> U->L, L->D, D->R, R->U (new UD axis = old RL axis)
+const ROT_Z = makeRotation([[0, -1, 0], [1, 0, 0], [0, 0, 1]]);
+// Rx270: x'=x, y'=z, z'=-y -> U->B, B->D, D->F, F->U (same FB axis, opposite sense)
+const ROT_X270 = makeRotation([[1, 0, 0], [0, 0, 1], [0, -1, 0]]);
+// Rz270: x'=y, y'=-x, z'=z -> U->R, R->D, D->L, L->U (same RL axis, opposite sense)
+const ROT_Z270 = makeRotation([[0, 1, 0], [-1, 0, 0], [0, 0, 1]]);
+function rotateCube(cube, rot) {
+  const s = toFacelets(cube);
+  const out = new Array(54);
+  for (let i = 0; i < 54; i++) out[rot.perm[i]] = FACES[rot.facePerm[FACES.indexOf(s[i])]];
+  return fromFacelets(out.join(''));
+}
+function unrotateMoves(moves, rot) {
+  return moves.map((m) => rot.facePermInv[(m / 3) | 0] * 3 + (m % 3));
 }
 
 // ---------------------------------------------------------------- main
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+const ID18 = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17];
+const IDG1 = [0,1,2,3,4,5,6,7,8,9];
+const REV18 = [17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0];
+const REVG1 = [9,8,7,6,5,4,3,2,1,0];
+const PASS1 = { cubeCap: 50000000, levelCap: 32000000,
+  d1max: 13, order18: ID18, orderG1: IDG1, lastResort: true };
+const PASS2_MODE = 'inverse-revorder';
+const PASS2_MIN_LEN = 19; // run pass 2 only if pass 1 found >= 19 moves
+const PASS2 = { cubeCap: 20000000, levelCap: 14000000,
+  d1max: 13, order18: REV18, orderG1: REVG1, lastResort: false };
+const PASS3_MODE = 'rotX';
+const PASS3_MIN_LEN = 19; // run pass 3 only if best so far >= 19 moves
+const PASS4_MODE = 'inverse-revorder';
+const PASS4_MIN_LEN = 19; // run pass 4 only if best so far >= 19 moves
+const PASS4_MIN_P1_LEN = 20; // ... and pass 1 found >= 20 moves
+const DEEP_NODE_BUDGET = 50000000; // total deep-pass nodes across the set:
+  // at most ONE cube gets the deep pass. Two cubes (100M) measured 55.5 s
+  // but a repeat run of the same code hit 58+ s on a slow VM slice, so the
+  // second deep pass is not worth the timeout risk: an unanswered cube
+  // costs far more than any improvement the deep pass could find there.
+let deepNodesUsed = 0;
+const PASS4 = { cubeCap: 50000000, levelCap: 40000000,
+  d1max: 13, order18: REV18, orderG1: REVG1, lastResort: false };
+const PASS3 = { cubeCap: 20000000, levelCap: 14000000,
+  d1max: 13, order18: ID18, orderG1: IDG1, lastResort: false };
+function bonusPass(cube, mode, cfg) {
+  if (mode === 'none') return null;
+  if (mode === 'inverse' || mode === 'inverse-revorder') {
+    const tm = solveCube(invertCube(cube), cfg);
+    return tm ? invertMoves(tm) : null;
+  }
+  if (mode.startsWith('rot')) {
+    const rot = mode.includes('270')
+      ? (mode.includes('X') ? ROT_X270 : ROT_Z270)
+      : (mode.includes('X') ? ROT_X : ROT_Z);
+    const target = mode.includes('inv') ? invertCube(cube) : cube;
+    const t = rotateCube(target, rot);
+    if (!t) return null;
+    const useCfg = mode.endsWith('-rev') ? { ...cfg, order18: REV18, orderG1: REVG1 } : cfg;
+    const tm = solveCube(t, useCfg);
+    if (!tm) return null;
+    let back = unrotateMoves(tm, rot);
+    if (mode.includes('inv')) back = invertMoves(back);
+    return back;
+  }
+  return solveCube(cube, cfg); // revorder / shift: same cube, different move order
+}
 
 buildMoveTables();
 buildPruningTables();
@@ -507,8 +682,25 @@ for (const id of readdirSync(I).sort()) {
     const s = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
     const cube = fromFacelets(s);
     if (cube) {
-      const moves = solveCube(cube);
-      if (moves) text = moves.map(moveName).join(' ');
+      let best = solveCube(cube, PASS1);
+      const n1 = best ? best.length : -1;
+      if (!best || best.length > 0) {
+        if (!best || best.length >= PASS2_MIN_LEN) {
+          const m2 = bonusPass(cube, PASS2_MODE, PASS2);
+          if (m2 && (!best || m2.length < best.length)) best = m2;
+        }
+        if (!best || best.length >= PASS3_MIN_LEN) {
+          const m3 = bonusPass(cube, PASS3_MODE, PASS3);
+          if (m3 && (!best || m3.length < best.length)) best = m3;
+        }
+        if ((!best || (best.length >= PASS4_MIN_LEN && n1 >= PASS4_MIN_P1_LEN))
+          && deepNodesUsed + PASS4.cubeCap <= DEEP_NODE_BUDGET) {
+          const m4 = bonusPass(cube, PASS4_MODE, PASS4);
+          deepNodesUsed += nodes;
+          if (m4 && (!best || m4.length < best.length)) best = m4;
+        }
+      }
+      if (best) text = best.map(moveName).join(' ');
     }
   } catch {
     text = '';
