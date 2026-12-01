@@ -1,8 +1,12 @@
 # Rubik's Cube Solver
 
+[![make.fun · rubiks-cube-solver-01-run-20261129](https://make.fun/badge/rubiks-cube-solver-01-run-20261129.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261129)
+[![rank](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/bangfadli121-arch/rubiks-cube-solver-01-entry/rank.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261129)
+[![reward](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/bangfadli121-arch/rubiks-cube-solver-01-entry/reward.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129?utm_source=github&utm_medium=readme&utm_campaign=rubiks-cube-solver-01-run-20261129)
+
 A from-scratch two-phase (Kociemba-style) solver for the 3x3x3 cube, built
-for make.fun's "Build the best Rubik's Cube solver, 29 November 2026"
-bounty ($175 in USDC).
+for [make.fun's "Build the best Rubik's Cube solver, 29 November 2026"
+bounty](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129) ($175 in USDC).
 
 One program answers a whole set of 10 scrambled cubes in a single run:
 
@@ -44,6 +48,26 @@ every G1 state reached it finds that state's shortest phase-2 solution,
 keeping the best total. Move-order pruning skips a repeated face and, of two
 commuting opposite faces, only the order with the smaller face number.
 
+To squeeze further, the solver runs diversified bonus passes over different
+search trees and keeps the shortest solution per cube:
+- Pass 2 solves the inverse cube with a reversed move order (20M nodes).
+- Pass 3 solves the cube under a 90-degree whole-cube rotation about the
+  x-axis (the old FB axis becomes UD, so the search uses a different G1
+  subgroup; 20M nodes, only when the best so far is >= 19 moves). This found
+  a 15-move solution for i004 (was 20) and 17 for i005 (was 18); moves are
+  mapped back through the rotation. Pass 1 itself was trimmed to 50M nodes
+  to make room — it loses nothing on the practice set.
+- Pass 4 is a deep inverse pass (50M nodes, level cap 40M) — the same tree
+  as pass 2 but 2.5x the budget. The 16-move solution for i006 only appears
+  past 45M nodes (45M finds 19, 50M finds 16), so a shallow inverse pass
+  can never see it. It runs only for cubes that resisted everything (best
+  >= 19 after pass 3 and pass 1 found >= 20 moves), and at most 50M deep
+  nodes in total across the set (one cube only — a second deep pass measured
+  55.5 s but a repeat run hit 58+ s on a slow VM slice, so it is not worth
+  the timeout risk). All passes together
+  fit the 60-second budget; everything is still cut off by node count only,
+  so the output stays deterministic.
+
 ## Practice-set results
 
 Checked locally with the kit's own checker on the practice set
@@ -52,21 +76,21 @@ Checked locally with the kit's own checker on the practice set
 | cube | par | moves | points |
 |------|-----|-------|--------|
 | i001 | 14 | 16 | 812.5 |
-| i002 | 15 | 20 | 650.0 |
-| i003 | 14 | 20 | 592.0 |
-| i004 | 14 | 21 | 555.6 |
-| i005 | 16 | 19 | 767.3 |
-| i006 | 14 | 20 | 592.0 |
+| i002 | 15 | 17 | 822.8 |
+| i003 | 14 | 18 | 684.0 |
+| i004 | 14 | 15 | 896.9 |
+| i005 | 16 | 17 | 908.7 |
+| i006 | 14 | 16 | 812.5 |
 | i007 | 14 | 20 | 592.0 |
 | i008 | 15 | 19 | 698.6 |
-| i009 | 16 | 20 | 712.0 |
-| i010 | 15 | 20 | 650.0 |
-| **mean** | | **19.5** | **662.2** |
+| i009 | 16 | 19 | 767.3 |
+| i010 | 15 | 17 | 822.8 |
+| **mean** | | **17.4** | **781.8** |
 
-**Score: 662,198 / 1,000,000** (10/10 answered), vs about 572,000 for the
+**Score: 781,809 / 1,000,000** (10/10 answered), vs about 572,000 for the
 house baseline (two-phase 1.0.0, ~22 moves per cube). Two runs produce
-byte-identical output. Local runtime for the whole set is about 7 seconds
-(table build ~1 s, search ~6 s), well inside the 60-second budget.
+byte-identical output. Local runtime for the whole set is about 53 seconds
+(table build ~1 s, search ~52 s), inside the 60-second budget.
 
 ## Local check
 
